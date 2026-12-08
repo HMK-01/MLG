@@ -1,6 +1,6 @@
 # MLGuard Build Progress
 
-- **Current Phase:** Phase 4 (Drift & Data Quality Detection Engine — in progress)
+- **Current Phase:** Phase 5 (Model Performance, Root-Cause Explainability & Full Streamlit Dashboard — in progress)
 - **OS:** Windows | **Python:** 3.10.11 | **Git:** 2.47.1
 
 ## Phase 0 Completion Report
@@ -18,3 +18,7 @@
 ## Phase 3 Completion Report
 - **Status:** PASS
 - **Evidence:** Implemented `app/services/simulator.py` and `POST /api/v1/datasets/simulate`; fixed boolean quantile handling in `app/services/ingestion.py`; `10 passed` in `pytest -v` (`ruff` and `mypy` clean).
+
+## Phase 4 Completion Report
+- **Status:** PASS
+- **Evidence:** Applied `add_monitoring_runs` migration; implemented `app/services/drift.py` (PSI, KS, JS Divergence, missingness delta, target drift) and `/api/v1/monitoring/runs`; `12 passed` in `pytest -v` (`ruff` and `mypy` clean).
