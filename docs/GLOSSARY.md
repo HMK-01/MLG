@@ -15,3 +15,7 @@
 - **Data Profile:** An automatic statistical summary of an uploaded dataset (row count, column count, missing value percentages, data types, numeric/categorical distributions, and target class balance).
 - **Covariate Shift:** A change in the statistical distribution of input features between baseline training data and live production data (e.g., customer tenure or transaction amounts shifting higher or lower).
 - **Deterministic Seed (`random_seed`):** A fixed starting integer passed to a random number generator so synthetic data and drift scenarios produce the exact same rows every time they run.
+- **Population Stability Index (PSI):** A symmetric metric measuring how much a feature's distribution has shifted between a baseline dataset and a current batch (`PSI < 0.10` = stable, `0.10–0.25` = moderate shift, `>= 0.25` = significant drift).
+- **Kolmogorov-Smirnov (KS) Statistic:** The maximum vertical distance between the cumulative distribution functions (CDFs) of two numeric samples (`0.0` = identical, `1.0` = completely disjoint).
+- **Jensen-Shannon (JS) Divergence:** A bounded (`0.0` to `1.0`), symmetric distance between two categorical probability distributions that handles zero-count categories safely without dividing by zero.
+- **Monitoring Run (`monitoring_runs`):** A persisted comparison between a `baseline` (reference) dataset and a `current` (production) dataset that records per-feature drift metrics, data quality deltas, overall severity (`OK`, `WARN`, `CRITICAL`), and human-readable explanations.

@@ -149,7 +149,8 @@ def build_dataset_profile(
             "unique_count": int(series.nunique(dropna=True)),
         }
 
-        if logical_type == "numeric" or pd.api.types.is_numeric_dtype(series):
+        is_bool = logical_type == "boolean" or pd.api.types.is_bool_dtype(series)
+        if not is_bool and (logical_type == "numeric" or pd.api.types.is_numeric_dtype(series)):
             clean = pd.to_numeric(series, errors="coerce").dropna()
             if not clean.empty:
                 col_info["stats"] = {

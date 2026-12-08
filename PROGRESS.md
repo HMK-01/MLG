@@ -1,6 +1,6 @@
 # MLGuard Build Progress
 
-- **Current Phase:** Phase 3 (Scenario Simulator — in progress)
+- **Current Phase:** Phase 4 (Drift & Data Quality Detection Engine — in progress)
 - **OS:** Windows | **Python:** 3.10.11 | **Git:** 2.47.1
 
 ## Phase 0 Completion Report
@@ -14,3 +14,7 @@
 ## Phase 2 Completion Report
 - **Status:** PASS
 - **Evidence:** Alembic migration `f931062881b4` (`schemas`, `datasets`) applied; `8 passed` in `pytest -v` (`ruff` and `mypy` clean); verified schema validation, statistical profiling, and SHA-256 idempotent deduplication.
+
+## Phase 3 Completion Report
+- **Status:** PASS
+- **Evidence:** Implemented `app/services/simulator.py` and `POST /api/v1/datasets/simulate`; fixed boolean quantile handling in `app/services/ingestion.py`; `10 passed` in `pytest -v` (`ruff` and `mypy` clean).
