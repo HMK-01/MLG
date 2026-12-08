@@ -13,3 +13,5 @@
 - **Idempotent Ingestion:** Uploading the exact same file more than once safely returns the existing record without creating duplicate data.
 - **SHA-256 Hash:** A unique 64-character digital fingerprint computed from a file's bytes; even a single changed character produces a completely different hash.
 - **Data Profile:** An automatic statistical summary of an uploaded dataset (row count, column count, missing value percentages, data types, numeric/categorical distributions, and target class balance).
+- **Covariate Shift:** A change in the statistical distribution of input features between baseline training data and live production data (e.g., customer tenure or transaction amounts shifting higher or lower).
+- **Deterministic Seed (`random_seed`):** A fixed starting integer passed to a random number generator so synthetic data and drift scenarios produce the exact same rows every time they run.

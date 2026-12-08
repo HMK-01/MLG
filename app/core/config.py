@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 60
     database_url: str = "sqlite:///./data/mlguard.db"
+    data_dir: str = "./data"
+    max_upload_bytes: int = 50 * 1024 * 1024  # 50 MB default limit
     log_level: str = "INFO"
 
     model_config = SettingsConfigDict(
