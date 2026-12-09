@@ -1,6 +1,6 @@
 # MLGuard Build Progress
 
-- **Current Phase:** Phase 5 (Model Performance, Root-Cause Explainability & Full Streamlit Dashboard — in progress)
+- **Current Phase:** COMPLETE (Phases 0–5 finished)
 - **OS:** Windows | **Python:** 3.10.11 | **Git:** 2.47.1
 
 ## Phase 0 Completion Report
@@ -22,3 +22,7 @@
 ## Phase 4 Completion Report
 - **Status:** PASS
 - **Evidence:** Applied `add_monitoring_runs` migration; implemented `app/services/drift.py` (PSI, KS, JS Divergence, missingness delta, target drift) and `/api/v1/monitoring/runs`; `12 passed` in `pytest -v` (`ruff` and `mypy` clean).
+
+## Phase 5 Completion Report
+- **Status:** PASS
+- **Evidence:** Implemented `app/services/performance.py` (NumPy classification metrics, ground-truth joins, root-cause explainability), extended `/api/v1/monitoring/runs`, built the 4-tab `dashboard/app.py`, and passed all `13` tests (`ruff` and `mypy` clean).

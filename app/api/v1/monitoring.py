@@ -15,6 +15,7 @@ from app.models.core import User, UserRole
 from app.models.ingestion import Dataset, SchemaDefinition
 from app.models.monitoring import MonitoringRun
 from app.services.drift import evaluate_drift_and_quality
+from app.services.performance import build_root_cause_explanation, evaluate_model_performance
 
 router = APIRouter(prefix="/monitoring", tags=["monitoring"])
 
@@ -22,6 +23,8 @@ router = APIRouter(prefix="/monitoring", tags=["monitoring"])
 class MonitoringRunCreate(BaseModel):
     baseline_dataset_id: int
     current_dataset_id: int
+    prediction_column: str | None = None
+    ground_truth_dataset_id: int | None = None
 
 
 class MonitoringRunOut(BaseModel):
@@ -34,6 +37,10 @@ class MonitoringRunOut(BaseModel):
     drifted_feature_count: int
     total_feature_count: int
     results: dict[str, Any]
+
+
+def _status_rank(s: str) -> int:
+    return {"OK": 0, "WARN": 1, "CRITICAL": 2}.get(s, 0)
 
 
 def _to_run_out(run: MonitoringRun) -> MonitoringRunOut:
@@ -58,7 +65,7 @@ def create_monitoring_run(
         require_roles(UserRole.ADMIN, UserRole.DATA_SCIENTIST, UserRole.ML_ENGINEER)
     ),
 ) -> MonitoringRunOut:
-    """Run drift and data quality checks comparing a baseline and current dataset."""
+    """Run drift, quality, optional performance, and root-cause checks."""
     baseline_ds = db.get(Dataset, payload.baseline_dataset_id)
     if baseline_ds is None:
         raise HTTPException(
@@ -104,6 +111,58 @@ def create_monitoring_run(
         columns_spec=columns_spec,
         target_column=schema_obj.target_column,
     )
+
+    if payload.prediction_column:
+        if not schema_obj.target_column:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Schema has no target_column configured for performance evaluation",
+            )
+
+        gt_df: pd.DataFrame | None = None
+        if payload.ground_truth_dataset_id is not None:
+            gt_ds = db.get(Dataset, payload.ground_truth_dataset_id)
+            if gt_ds is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Ground-truth dataset {payload.ground_truth_dataset_id} not found",
+                )
+            gt_path = Path(gt_ds.file_path)
+            if not gt_path.exists():
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Ground-truth CSV file missing on disk",
+                )
+            gt_df = pd.read_csv(gt_path)
+
+        join_key = schema_obj.prediction_id_column or schema_obj.id_column
+        try:
+            perf_result = evaluate_model_performance(
+                baseline_df=baseline_df,
+                current_df=current_df,
+                target_column=schema_obj.target_column,
+                prediction_column=payload.prediction_column,
+                positive_class=schema_obj.positive_class or "1",
+                join_key=join_key,
+                ground_truth_df=gt_df,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=str(exc),
+            ) from exc
+
+        results["performance"] = perf_result
+        if _status_rank(perf_result["status"]) > _status_rank(results["overall_status"]):
+            results["overall_status"] = perf_result["status"]
+        if perf_result["status"] != "OK":
+            results["findings"].append(
+                f"Model performance status is {perf_result['status']} "
+                f"(F1 delta={perf_result['f1_delta']:+.3f}, "
+                f"Brier delta={perf_result['brier_delta']:+.3f})."
+            )
+
+    results["explainability"] = build_root_cause_explanation(results)
 
     run = MonitoringRun(
         workspace_id=baseline_ds.workspace_id,

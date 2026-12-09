@@ -64,6 +64,23 @@ def _to_dataset_out(ds: Dataset, idempotent_hit: bool = False) -> DatasetOut:
     )
 
 
+@router.get("", response_model=list[DatasetOut])
+def list_datasets(
+    workspace_id: int | None = None,
+    schema_id: int | None = None,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> list[DatasetOut]:
+    """List ingested and simulated datasets."""
+    stmt = select(Dataset).order_by(Dataset.id.desc())
+    if workspace_id is not None:
+        stmt = stmt.where(Dataset.workspace_id == workspace_id)
+    if schema_id is not None:
+        stmt = stmt.where(Dataset.schema_id == schema_id)
+    rows = db.scalars(stmt).all()
+    return [_to_dataset_out(r) for r in rows]
+
+
 @router.post("/upload", response_model=DatasetOut, status_code=status.HTTP_201_CREATED)
 async def upload_dataset(
     schema_id: int = Form(...),
