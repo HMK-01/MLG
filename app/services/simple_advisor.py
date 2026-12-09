@@ -78,7 +78,6 @@ def _score_series_pair(
     is_classification = (not is_numeric_target) or (len(unique_vals) <= 15)
 
     if is_classification:
-        # Handle probability outputs vs discrete class labels
         if np.issubdtype(y_pred_base.dtype, np.floating) and len(unique_vals) == 2:
             sorted_classes = sorted(unique_vals, key=lambda v: str(v))
             pos_class = sorted_classes[-1]
@@ -106,7 +105,6 @@ def _score_series_pair(
             "dropped": delta <= -3.0,
         }
 
-    # Regression task: compute R2 fit percentage (clipped to [0, 100])
     yb = pd.to_numeric(y_true_base, errors="coerce").to_numpy(dtype="float64")
     yc = pd.to_numeric(y_true_curr, errors="coerce").to_numpy(dtype="float64")
     pb = y_pred_base.astype("float64")
@@ -166,6 +164,63 @@ def _run_uploaded_model(
         raise ValueError(f"Model prediction failed on uploaded CSVs: {exc}") from exc
 
     return pred_base, pred_curr
+
+
+def _build_visual_distributions(
+    baseline_df: pd.DataFrame,
+    current_df: pd.DataFrame,
+    columns_spec: dict[str, str],
+) -> dict[str, dict[str, Any]]:
+    """Build lightweight chart-ready distributions for each feature column."""
+    visuals: dict[str, dict[str, Any]] = {}
+    for col, logical_type in columns_spec.items():
+        b_miss = round(float(baseline_df[col].isna().mean() * 100.0), 2)
+        c_miss = round(float(current_df[col].isna().mean() * 100.0), 2)
+
+        if logical_type == "numeric":
+            b_clean = pd.to_numeric(baseline_df[col], errors="coerce").dropna().to_numpy()
+            c_clean = pd.to_numeric(current_df[col], errors="coerce").dropna().to_numpy()
+            combined = (
+           np.concatenate([b_clean, c_clean])
+           if (len(b_clean) + len(c_clean))
+           else np.array([0.0, 1.0])
+       )
+            lo, hi = float(np.min(combined)), float(np.max(combined))
+            if hi <= lo:
+                hi = lo + 1.0
+            edges = np.linspace(lo, hi, 9)
+            b_counts, _ = np.histogram(b_clean, bins=edges)
+            c_counts, _ = np.histogram(c_clean, bins=edges)
+            labels = [f"{edges[i]:.1f}-{edges[i + 1]:.1f}" for i in range(len(edges) - 1)]
+            b_pct = [round(float(x / max(1, len(b_clean)) * 100.0), 2) for x in b_counts]
+            c_pct = [round(float(x / max(1, len(c_clean)) * 100.0), 2) for x in c_counts]
+            visuals[col] = {
+                "type": "numeric",
+                "labels": labels,
+                "baseline_pct": b_pct,
+                "current_pct": c_pct,
+                "baseline_missing_pct": b_miss,
+                "current_missing_pct": c_miss,
+                "baseline_avg": round(float(np.mean(b_clean)), 2) if len(b_clean) else 0.0,
+                "current_avg": round(float(np.mean(c_clean)), 2) if len(c_clean) else 0.0,
+            }
+        else:
+            b_str = baseline_df[col].dropna().astype(str)
+            c_str = current_df[col].dropna().astype(str)
+            top_cats = list(
+                pd.concat([b_str, c_str]).value_counts().head(8).index
+            )
+            b_vc = b_str.value_counts(normalize=True) * 100.0
+            c_vc = c_str.value_counts(normalize=True) * 100.0
+            visuals[col] = {
+                "type": "categorical",
+                "labels": top_cats,
+                "baseline_pct": [round(float(b_vc.get(cat, 0.0)), 2) for cat in top_cats],
+                "current_pct": [round(float(c_vc.get(cat, 0.0)), 2) for cat in top_cats],
+                "baseline_missing_pct": b_miss,
+                "current_missing_pct": c_miss,
+            }
+    return visuals
 
 
 def run_simple_analysis(
@@ -233,7 +288,6 @@ def run_simple_analysis(
                 pred_curr,
             )
 
-    # Translate technical signals into plain-English factors
     plain_factors: list[dict[str, Any]] = []
     suggestions: list[str] = []
 
@@ -334,6 +388,10 @@ def run_simple_analysis(
             "Your model and input data look healthy—no retraining or changes needed right now."
         )
 
+    visuals = _build_visual_distributions(baseline_df, current_df, columns_spec)
+    enriched_technical = dict(drift_results)
+    enriched_technical["visual_distributions"] = visuals
+
     return {
         "health_status": health_status,
         "headline": headline,
@@ -344,5 +402,5 @@ def run_simple_analysis(
         "performance": performance_summary,
         "changing_factors": plain_factors[:5],
         "improvement_suggestions": list(dict.fromkeys(suggestions)),
-        "technical_details": drift_results,
+        "technical_details": enriched_technical,
     }
