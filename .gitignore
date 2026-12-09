@@ -24,8 +24,10 @@ htmlcov/
 *.sqlite3
 data/*
 !data/.gitkeep
+demo_samples/
 
 # OS & editor files
 .DS_Store
 Thumbs.db
 .vscode/
+demo_samples/
