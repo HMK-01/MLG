@@ -2,11 +2,14 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from numpy.typing import NDArray
 
 EPSILON = 1e-7
 
 
-def _normalize_binary_labels(series: pd.Series, positive_class: str = "1") -> np.ndarray:
+def _normalize_binary_labels(
+    series: pd.Series, positive_class: str = "1"
+) -> NDArray[Any]:
     """Convert target labels into a binary {0, 1} float array."""
     pos_str = str(positive_class).strip()
     truthy = {pos_str, "1", "true", "True", "yes", "Yes"}
@@ -17,8 +20,8 @@ def _normalize_binary_labels(series: pd.Series, positive_class: str = "1") -> np
 
 
 def compute_classification_metrics(
-    y_true: np.ndarray,
-    y_score: np.ndarray,
+    y_true: NDArray[Any],
+    y_score: NDArray[Any],
     threshold: float = 0.5,
 ) -> dict[str, float]:
     """Compute Accuracy, Precision, Recall, F1, Brier Score, and Log Loss in pure NumPy."""
@@ -122,7 +125,7 @@ def evaluate_model_performance(
     return {
         "status": perf_status,
         "prediction_column": prediction_column,
-        "joined_rows": int(len(merged)),
+        "joined_rows": len(merged),
         "baseline_metrics": base_metrics,
         "current_metrics": curr_metrics,
         "f1_delta": f1_delta,

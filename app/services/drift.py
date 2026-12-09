@@ -2,6 +2,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from numpy.typing import NDArray
 
 EPSILON = 1e-6
 
@@ -83,7 +84,7 @@ def compute_js_divergence(baseline: pd.Series, current: pd.Series) -> float:
     q = q / q.sum()
     m = 0.5 * (p + q)
 
-    def _kl(a: np.ndarray, b: np.ndarray) -> float:
+    def _kl(a: NDArray[Any], b: NDArray[Any]) -> float:
         mask = a > 0.0
         return float(np.sum(a[mask] * np.log2(a[mask] / b[mask])))
 

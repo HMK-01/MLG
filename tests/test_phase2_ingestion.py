@@ -100,12 +100,12 @@ def test_valid_upload_profile_and_idempotency(
     schema_id = _register_churn_schema(client, headers, ws_id)
 
     csv_content = (
-        "customer_id,tenure,monthly_charges,contract,churn\n"
-        "C1,12,50.0,Month-to-month,1\n"
-        "C2,24,70.0,One year,0\n"
-        "C3,,90.0,Two year,0\n"
-        "C4,36,110.0,Month-to-month,1\n"
-    ).encode("utf-8")
+        b"customer_id,tenure,monthly_charges,contract,churn\n"
+        b"C1,12,50.0,Month-to-month,1\n"
+        b"C2,24,70.0,One year,0\n"
+        b"C3,,90.0,Two year,0\n"
+        b"C4,36,110.0,Month-to-month,1\n"
+    )
 
     # 1. Initial upload
     upload1 = client.post(

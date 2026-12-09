@@ -103,7 +103,7 @@ def parse_and_validate_csv(
             else:
                 df[col_name] = pd.to_numeric(df[col_name], errors="coerce")
         elif expected_type == "boolean":
-            allowed_bool = {True, False, 0, 1, "0", "1", "true", "false", "True", "False"}
+            allowed_bool = {True, False, "0", "1", "true", "false", "True", "False"}
             bad_mask = ~non_null.isin(allowed_bool)
             bad_count = int(bad_mask.sum())
             if bad_count > 0:
@@ -131,8 +131,8 @@ def build_dataset_profile(
     target_column: str | None = None,
 ) -> dict[str, Any]:
     """Compute summary statistics, missingness, distributions, and class balance."""
-    row_count = int(len(df))
-    column_count = int(len(df.columns))
+    row_count = len(df)
+    column_count = len(df.columns)
     columns_profile: dict[str, Any] = {}
 
     for col in df.columns:

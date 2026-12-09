@@ -7,12 +7,12 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import select
 
-from app.core.audit import record_audit_event  # noqa: E402
-from app.core.security import hash_password  # noqa: E402
-from app.db.session import SessionLocal  # noqa: E402
-from app.models.core import User, UserRole, Workspace  # noqa: E402
+from app.core.audit import record_audit_event
+from app.core.security import hash_password
+from app.db.session import SessionLocal
+from app.models.core import User, UserRole, Workspace
 
 
 def create_user(

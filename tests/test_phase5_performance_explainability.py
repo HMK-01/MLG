@@ -96,12 +96,12 @@ def test_performance_degradation_and_root_cause_explainability(
 
     # 1. Baseline reference batch with accurate predictions (F1 = 1.0)
     base_csv = (
-        "pred_id,tenure,pred_prob,churn\n"
-        "P1,24,0.92,1\n"
-        "P2,36,0.88,1\n"
-        "P3,5,0.10,0\n"
-        "P4,8,0.15,0\n"
-    ).encode("utf-8")
+        b"pred_id,tenure,pred_prob,churn\n"
+        b"P1,24,0.92,1\n"
+        b"P2,36,0.88,1\n"
+        b"P3,5,0.10,0\n"
+        b"P4,8,0.15,0\n"
+    )
     base_resp = client.post(
         "/api/v1/datasets/upload",
         data={"schema_id": str(schema_id), "name": "base_scored", "dataset_role": "reference"},
@@ -113,12 +113,12 @@ def test_performance_degradation_and_root_cause_explainability(
 
     # 2. Current batch with shifted tenure + degraded predictions (F1 drops to 0.0)
     curr_csv = (
-        "pred_id,tenure,pred_prob,churn\n"
-        "P101,80,0.12,1\n"
-        "P102,90,0.18,1\n"
-        "P103,95,0.89,0\n"
-        "P104,100,0.91,0\n"
-    ).encode("utf-8")
+        b"pred_id,tenure,pred_prob,churn\n"
+        b"P101,80,0.12,1\n"
+        b"P102,90,0.18,1\n"
+        b"P103,95,0.89,0\n"
+        b"P104,100,0.91,0\n"
+    )
     curr_resp = client.post(
         "/api/v1/datasets/upload",
         data={"schema_id": str(schema_id), "name": "curr_degraded", "dataset_role": "current"},

@@ -15,7 +15,10 @@ from app.models.core import User, UserRole
 from app.models.ingestion import Dataset, SchemaDefinition
 from app.models.monitoring import MonitoringRun
 from app.services.drift import evaluate_drift_and_quality
-from app.services.performance import build_root_cause_explanation, evaluate_model_performance
+from app.services.performance import (
+    build_root_cause_explanation,
+    evaluate_model_performance,
+)
 
 router = APIRouter(prefix="/monitoring", tags=["monitoring"])
 

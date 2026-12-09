@@ -96,7 +96,7 @@ def generate_simulated_dataframe(
             if baseline_df is not None and col_name in baseline_df.columns:
                 clean_bool = baseline_df[col_name].dropna()
                 if not clean_bool.empty:
-                    truthy = clean_bool.isin({True, 1, "1", "true", "True"})
+                    truthy = clean_bool.isin({True, "1", "true", "True"})
                     p_true = float(truthy.mean())
 
             if scenario == SimulationScenario.COVARIATE_SHIFT:
