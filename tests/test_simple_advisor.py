@@ -23,7 +23,7 @@ def simple_client(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> Generator[tuple[TestClient, dict[str, str], dict[str, str]], None, None]:
-    """Provide authenticated ADMIN and VIEWER TestClients for Simple Mode tests."""
+    """Provide authenticated ADMIN and VIEWER TestClients for Simple Mode & Admin tests."""
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
     get_settings.cache_clear()
 
@@ -37,7 +37,7 @@ def simple_client(
     Base.metadata.create_all(bind=engine)
 
     db = TestingSessionLocal()
-    ws = Workspace(name="Simple Workspace", description="Simple mode test")
+    ws = Workspace(name="Simple Workspace", description="Diagnostic & Admin test")
     db.add(ws)
     db.commit()
     db.refresh(ws)
@@ -88,12 +88,11 @@ def simple_client(
     get_settings.cache_clear()
 
 
-def test_simple_workflow_with_uploaded_model_and_viewer_guard(
+def test_user_diagnostic_labeled_unlabeled_and_admin_cleanup(
     simple_client: tuple[TestClient, dict[str, str], dict[str, str]],
 ) -> None:
     client, admin_headers, viewer_headers = simple_client
 
-    # Train a clean LogisticRegression classifier on baseline data
     rng = np.random.default_rng(42)
     X_base = pd.DataFrame(
         {
@@ -114,57 +113,57 @@ def test_simple_workflow_with_uploaded_model_and_viewer_guard(
     base_df["churn"] = y_base
     base_csv = base_df.to_csv(index=False).encode("utf-8")
 
-    # Shifted new dataset where relationship flips -> accuracy drops sharply
     X_new = pd.DataFrame(
         {
             "age": rng.normal(65.0, 5.0, size=120),
             "spend": rng.normal(120.0, 10.0, size=120),
         }
     )
-    y_new = np.zeros(120, dtype=int)  # true labels flipped to 0 while model predicts 1
-    new_df = X_new.copy()
-    new_df["churn"] = y_new
-    new_csv = new_df.to_csv(index=False).encode("utf-8")
+    labeled_new_df = X_new.copy()
+    labeled_new_df["churn"] = np.zeros(120, dtype=int)
+    labeled_new_csv = labeled_new_df.to_csv(index=False).encode("utf-8")
+    unlabeled_new_csv = X_new.to_csv(index=False).encode("utf-8")
 
-    # 1. VIEWER cannot upload serialized model file (403)
-    viewer_resp = client.post(
+    # 1. Regular VIEWER user can upload model + labeled shifted CSV
+    resp_labeled = client.post(
         "/api/v1/simple/analyze",
         files={
             "baseline_file": ("base.csv", base_csv, "text/csv"),
-            "new_file": ("new.csv", new_csv, "text/csv"),
-            "model_file": ("model.joblib", model_bytes, "application/octet-stream"),
+            "new_file": ("new_labeled.csv", labeled_new_csv, "text/csv"),
+            "model_file": ("clf.joblib", model_bytes, "application/octet-stream"),
         },
         headers=viewer_headers,
     )
-    assert viewer_resp.status_code == 403
-
-    # 2. VIEWER can run CSV-only simple analysis (200)
-    viewer_csv_resp = client.post(
-        "/api/v1/simple/analyze",
-        files={
-            "baseline_file": ("base.csv", base_csv, "text/csv"),
-            "new_file": ("new.csv", new_csv, "text/csv"),
-        },
-        headers=viewer_headers,
-    )
-    assert viewer_csv_resp.status_code == 200
-    assert viewer_csv_resp.json()["health_status"] == "ATTENTION_NEEDED"
-
-    # 3. ADMIN uploads model + baseline + new CSV -> gets plain-English factors & tips
-    admin_resp = client.post(
-        "/api/v1/simple/analyze",
-        files={
-            "baseline_file": ("base.csv", base_csv, "text/csv"),
-            "new_file": ("new.csv", new_csv, "text/csv"),
-            "model_file": ("model.joblib", model_bytes, "application/octet-stream"),
-        },
-        headers=admin_headers,
-    )
-    assert admin_resp.status_code == 200
-    body = admin_resp.json()
-    assert body["health_status"] == "ATTENTION_NEEDED"
-    assert body["model_used"] is True
+    assert resp_labeled.status_code == 200
+    body = resp_labeled.json()
+    assert body["data_mode"] == "LABELED"
+    assert body["model_class_name"] == "LogisticRegression"
     assert body["performance"]["dropped"] is True
-    assert body["performance"]["delta_pct"] < -50.0
-    assert len(body["changing_factors"]) >= 2
-    assert len(body["improvement_suggestions"]) >= 1
+    assert len(body["failing_rows"]) > 0
+    assert len(body["model_recommendations"]) >= 1
+    assert "age" in body["visual_distributions"]
+
+    # 2. Regular VIEWER user can also analyze unlabeled shifted CSV
+    resp_unlabeled = client.post(
+        "/api/v1/simple/analyze",
+        files={
+            "baseline_file": ("base.csv", base_csv, "text/csv"),
+            "new_file": ("new_unlabeled.csv", unlabeled_new_csv, "text/csv"),
+            "model_file": ("clf.joblib", model_bytes, "application/octet-stream"),
+        },
+        headers=viewer_headers,
+    )
+    assert resp_unlabeled.status_code == 200
+    assert resp_unlabeled.json()["data_mode"] == "UNLABELED"
+
+    # 3. VIEWER cannot access Admin Control Center endpoints (403)
+    assert client.get("/api/v1/admin/artifacts", headers=viewer_headers).status_code == 403
+
+    # 4. ADMIN can inspect and delete uploaded artifacts
+    art_list = client.get("/api/v1/admin/artifacts", headers=admin_headers)
+    assert art_list.status_code == 200
+    artifacts = art_list.json()
+    assert len(artifacts) >= 3
+    first_id = artifacts[0]["id"]
+    del_resp = client.delete(f"/api/v1/admin/artifacts/{first_id}", headers=admin_headers)
+    assert del_resp.status_code == 200

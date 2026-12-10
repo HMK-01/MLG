@@ -32,21 +32,26 @@ def _detect_target_column(
     baseline_df: pd.DataFrame,
     current_df: pd.DataFrame,
     explicit_target: str | None = None,
-) -> str | None:
-    """Resolve the target/label column either explicitly or by common naming conventions."""
-    common_cols = set(baseline_df.columns) & set(current_df.columns)
+) -> tuple[str | None, bool]:
+    """Resolve target column and report whether shifted data has ground-truth labels."""
+    base_cols = set(baseline_df.columns)
+    curr_cols = set(current_df.columns)
+
     if explicit_target and explicit_target.strip():
         col = explicit_target.strip()
-        if col in common_cols:
-            return col
-        raise ValueError(f"Target column '{col}' was not found in both CSV files.")
+        if col not in base_cols:
+            raise ValueError(f"Target column '{col}' was not found in your training CSV.")
+        has_curr_labels = col in curr_cols and not current_df[col].isna().all()
+        return col, has_curr_labels
 
     candidates = ["target", "label", "y", "churn", "default", "is_fraud", "outcome", "class"]
-    lower_map: dict[str, str] = {str(c).lower(): str(c) for c in common_cols}
+    base_lower: dict[str, str] = {str(c).lower(): str(c) for c in base_cols}
     for cand in candidates:
-        if cand in lower_map:
-            return lower_map[cand]
-    return None
+        if cand in base_lower:
+            col = base_lower[cand]
+            has_curr_labels = col in curr_cols and not current_df[col].isna().all()
+            return col, has_curr_labels
+    return None, False
 
 
 def _detect_prediction_column(
@@ -66,44 +71,62 @@ def _detect_prediction_column(
     return None
 
 
-def _score_series_pair(
+def _is_classification_target(series: pd.Series) -> bool:
+    is_numeric = pd.api.types.is_numeric_dtype(series)
+    unique_vals = series.dropna().unique()
+    return (not is_numeric) or (len(unique_vals) <= 15)
+
+
+def _compute_row_errors(
+    y_true: pd.Series,
+    y_pred: NDArray[Any],
+    is_classification: bool,
+) -> NDArray[Any]:
+    """Return 1.0 where prediction is wrong (or high relative error for regression)."""
+    if is_classification:
+        unique_vals = y_true.dropna().unique()
+        if np.issubdtype(y_pred.dtype, np.floating) and len(unique_vals) == 2:
+            pos_class = sorted(unique_vals, key=lambda v: str(v))[-1]
+            y_bin = np.array([1 if v == pos_class else 0 for v in y_true])
+            p_bin = (y_pred >= 0.5).astype(int)
+            return np.asarray(p_bin != y_bin, dtype="float64")
+        y_str = y_true.astype(str).to_numpy()
+        p_str = pd.Series(y_pred).astype(str).to_numpy()
+        return np.asarray(p_str != y_str, dtype="float64")
+
+    yt = pd.to_numeric(y_true, errors="coerce").to_numpy(dtype="float64")
+    yp = y_pred.astype("float64")
+    scale = max(float(np.std(yt)), 1e-6)
+    return np.asarray(np.abs(yt - yp) > (0.5 * scale), dtype="float64")
+
+def _score_labeled_pair(
     y_true_base: pd.Series,
     y_pred_base: NDArray[Any],
     y_true_curr: pd.Series,
     y_pred_curr: NDArray[Any],
-) -> dict[str, Any]:
-    """Compute beginner-friendly Accuracy % (classification) or R2 Fit % (regression)."""
-    is_numeric_target = pd.api.types.is_numeric_dtype(y_true_base)
-    unique_vals = y_true_base.dropna().unique()
-    is_classification = (not is_numeric_target) or (len(unique_vals) <= 15)
+) -> tuple[dict[str, Any], NDArray[Any]]:
+    """Compute Accuracy % (classification) or R2 Fit % (regression) plus row error flags."""
+    is_cls = _is_classification_target(y_true_base)
+    curr_errors = _compute_row_errors(y_true_curr, y_pred_curr, is_cls)
 
-    if is_classification:
-        if np.issubdtype(y_pred_base.dtype, np.floating) and len(unique_vals) == 2:
-            sorted_classes = sorted(unique_vals, key=lambda v: str(v))
-            pos_class = sorted_classes[-1]
-            y_b_bin = np.array([1 if v == pos_class else 0 for v in y_true_base])
-            y_c_bin = np.array([1 if v == pos_class else 0 for v in y_true_curr])
-            p_b = (y_pred_base >= 0.5).astype(int)
-            p_c = (y_pred_curr >= 0.5).astype(int)
-            base_acc = float(np.mean(p_b == y_b_bin) * 100.0)
-            curr_acc = float(np.mean(p_c == y_c_bin) * 100.0)
-        else:
-            b_true_str = y_true_base.astype(str).to_numpy()
-            c_true_str = y_true_curr.astype(str).to_numpy()
-            b_pred_str = pd.Series(y_pred_base).astype(str).to_numpy()
-            c_pred_str = pd.Series(y_pred_curr).astype(str).to_numpy()
-            base_acc = float(np.mean(b_pred_str == b_true_str) * 100.0)
-            curr_acc = float(np.mean(c_pred_str == c_true_str) * 100.0)
-
+    if is_cls:
+        base_errors = _compute_row_errors(y_true_base, y_pred_base, True)
+        base_acc = round(float((1.0 - np.mean(base_errors)) * 100.0), 2)
+        curr_acc = round(float((1.0 - np.mean(curr_errors)) * 100.0), 2)
         delta = round(curr_acc - base_acc, 2)
-        return {
-            "task_type": "classification",
-            "metric_name": "Accuracy",
-            "baseline_score_pct": round(base_acc, 2),
-            "current_score_pct": round(curr_acc, 2),
-            "delta_pct": delta,
-            "dropped": delta <= -3.0,
-        }
+        return (
+            {
+                "task_type": "classification",
+                "metric_name": "Accuracy",
+                "baseline_score_pct": base_acc,
+                "current_score_pct": curr_acc,
+                "delta_pct": delta,
+                "dropped": delta <= -3.0,
+                "wrong_rows_count": int(np.sum(curr_errors)),
+                "right_rows_count": int(len(curr_errors) - np.sum(curr_errors)),
+            },
+            curr_errors,
+        )
 
     yb = pd.to_numeric(y_true_base, errors="coerce").to_numpy(dtype="float64")
     yc = pd.to_numeric(y_true_curr, errors="coerce").to_numpy(dtype="float64")
@@ -115,20 +138,24 @@ def _score_series_pair(
         ss_tot = float(np.sum((y - np.mean(y)) ** 2))
         if ss_tot <= 1e-12:
             return 100.0 if ss_res <= 1e-12 else 0.0
-        r2 = 1.0 - (ss_res / ss_tot)
-        return round(float(np.clip(r2 * 100.0, 0.0, 100.0)), 2)
+        return round(float(np.clip((1.0 - (ss_res / ss_tot)) * 100.0, 0.0, 100.0)), 2)
 
     base_fit = _r2_pct(yb, pb)
     curr_fit = _r2_pct(yc, pc)
     delta = round(curr_fit - base_fit, 2)
-    return {
-        "task_type": "regression",
-        "metric_name": "Prediction Fit (R²)",
-        "baseline_score_pct": base_fit,
-        "current_score_pct": curr_fit,
-        "delta_pct": delta,
-        "dropped": delta <= -5.0,
-    }
+    return (
+        {
+            "task_type": "regression",
+            "metric_name": "Prediction Fit (R²)",
+            "baseline_score_pct": base_fit,
+            "current_score_pct": curr_fit,
+            "delta_pct": delta,
+            "dropped": delta <= -5.0,
+            "wrong_rows_count": int(np.sum(curr_errors)),
+            "right_rows_count": int(len(curr_errors) - np.sum(curr_errors)),
+        },
+        curr_errors,
+    )
 
 
 def _run_uploaded_model(
@@ -136,8 +163,8 @@ def _run_uploaded_model(
     baseline_df: pd.DataFrame,
     current_df: pd.DataFrame,
     feature_cols: list[str],
-) -> tuple[NDArray[Any], NDArray[Any]]:
-    """Load any joblib/pickle ML model and run predictions on baseline and current features."""
+) -> tuple[str, NDArray[Any], NDArray[Any], NDArray[Any] | None]:
+    """Load any joblib/pickle ML model and run predictions + optional confidence scores."""
     try:
         model = joblib.load(io.BytesIO(model_bytes))
     except Exception as exc:
@@ -146,6 +173,7 @@ def _run_uploaded_model(
     if not hasattr(model, "predict"):
         raise ValueError("Uploaded model does not have a .predict() method.")
 
+    model_class_name = type(model).__name__
     expected_features = list(getattr(model, "feature_names_in_", feature_cols))
     missing_base = [c for c in expected_features if c not in baseline_df.columns]
     missing_curr = [c for c in expected_features if c not in current_df.columns]
@@ -163,64 +191,189 @@ def _run_uploaded_model(
     except Exception as exc:
         raise ValueError(f"Model prediction failed on uploaded CSVs: {exc}") from exc
 
-    return pred_base, pred_curr
+    curr_confidence: NDArray[Any] | None = None
+    if hasattr(model, "predict_proba"):
+        try:
+            probs = np.asarray(model.predict_proba(X_curr))
+            if probs.ndim == 2:
+                curr_confidence = np.max(probs, axis=1)
+        except (ValueError, TypeError, AttributeError):
+            curr_confidence = None
+
+    return model_class_name, pred_base, pred_curr, curr_confidence
 
 
-def _build_visual_distributions(
+def _build_drilldown_visuals(
     baseline_df: pd.DataFrame,
     current_df: pd.DataFrame,
     columns_spec: dict[str, str],
+    row_risk_flags: NDArray[Any] | None,
 ) -> dict[str, dict[str, Any]]:
-    """Build lightweight chart-ready distributions for each feature column."""
+    """Build grouped bar + error/risk line trend series for each feature column."""
     visuals: dict[str, dict[str, Any]] = {}
     for col, logical_type in columns_spec.items():
         b_miss = round(float(baseline_df[col].isna().mean() * 100.0), 2)
         c_miss = round(float(current_df[col].isna().mean() * 100.0), 2)
 
         if logical_type == "numeric":
-            b_clean = pd.to_numeric(baseline_df[col], errors="coerce").dropna().to_numpy()
-            c_clean = pd.to_numeric(current_df[col], errors="coerce").dropna().to_numpy()
+            b_num = pd.to_numeric(baseline_df[col], errors="coerce")
+            c_num = pd.to_numeric(current_df[col], errors="coerce")
+            b_clean = b_num.dropna().to_numpy()
+            c_clean = c_num.dropna().to_numpy()
             combined = (
-           np.concatenate([b_clean, c_clean])
-           if (len(b_clean) + len(c_clean))
-           else np.array([0.0, 1.0])
-       )
+                np.concatenate([b_clean, c_clean])
+                if (len(b_clean) + len(c_clean))
+                else np.array([0.0, 1.0])
+            )
             lo, hi = float(np.min(combined)), float(np.max(combined))
             if hi <= lo:
                 hi = lo + 1.0
-            edges = np.linspace(lo, hi, 9)
+            edges = np.linspace(lo, hi, 8)
             b_counts, _ = np.histogram(b_clean, bins=edges)
             c_counts, _ = np.histogram(c_clean, bins=edges)
             labels = [f"{edges[i]:.1f}-{edges[i + 1]:.1f}" for i in range(len(edges) - 1)]
             b_pct = [round(float(x / max(1, len(b_clean)) * 100.0), 2) for x in b_counts]
             c_pct = [round(float(x / max(1, len(c_clean)) * 100.0), 2) for x in c_counts]
+
+            bin_error_rates: list[float] = []
+            c_vals = c_num.to_numpy()
+            for i in range(len(edges) - 1):
+                if i == len(edges) - 2:
+                    mask = (c_vals >= edges[i]) & (c_vals <= edges[i + 1])
+                else:
+                    mask = (c_vals >= edges[i]) & (c_vals < edges[i + 1])
+                if row_risk_flags is not None and np.any(mask):
+                    bin_error_rates.append(round(float(np.mean(row_risk_flags[mask]) * 100.0), 1))
+                else:
+                    bin_error_rates.append(0.0)
+
             visuals[col] = {
                 "type": "numeric",
                 "labels": labels,
                 "baseline_pct": b_pct,
                 "current_pct": c_pct,
+                "error_rate_pct": bin_error_rates,
                 "baseline_missing_pct": b_miss,
                 "current_missing_pct": c_miss,
-                "baseline_avg": round(float(np.mean(b_clean)), 2) if len(b_clean) else 0.0,
-                "current_avg": round(float(np.mean(c_clean)), 2) if len(c_clean) else 0.0,
+                "baseline_min": round(float(np.min(b_clean)), 2) if len(b_clean) else 0.0,
+                "baseline_max": round(float(np.max(b_clean)), 2) if len(b_clean) else 0.0,
+                "current_min": round(float(np.min(c_clean)), 2) if len(c_clean) else 0.0,
+                "current_max": round(float(np.max(c_clean)), 2) if len(c_clean) else 0.0,
             }
         else:
             b_str = baseline_df[col].dropna().astype(str)
             c_str = current_df[col].dropna().astype(str)
-            top_cats = list(
-                pd.concat([b_str, c_str]).value_counts().head(8).index
-            )
+            top_cats = list(pd.concat([b_str, c_str]).value_counts().head(8).index)
             b_vc = b_str.value_counts(normalize=True) * 100.0
             c_vc = c_str.value_counts(normalize=True) * 100.0
+
+            cat_error_rates: list[float] = []
+            c_full_str = current_df[col].astype(str).to_numpy()
+            for cat in top_cats:
+                mask = c_full_str == cat
+                if row_risk_flags is not None and np.any(mask):
+                    cat_error_rates.append(round(float(np.mean(row_risk_flags[mask]) * 100.0), 1))
+                else:
+                    cat_error_rates.append(0.0)
+
             visuals[col] = {
                 "type": "categorical",
                 "labels": top_cats,
                 "baseline_pct": [round(float(b_vc.get(cat, 0.0)), 2) for cat in top_cats],
                 "current_pct": [round(float(c_vc.get(cat, 0.0)), 2) for cat in top_cats],
+                "error_rate_pct": cat_error_rates,
                 "baseline_missing_pct": b_miss,
                 "current_missing_pct": c_miss,
             }
     return visuals
+
+
+def _build_model_recommendations(
+    model_class_name: str | None,
+    has_missing_spike: bool,
+    has_extrapolation: bool,
+    is_classification: bool,
+    performance_dropped: bool,
+) -> list[dict[str, str]]:
+    """Suggest concrete model-family upgrades or pipeline changes tailored to failure geometry."""
+    recs: list[dict[str, str]] = []
+    cls_lower = (model_class_name or "").lower()
+
+    if has_missing_spike:
+        recs.append(
+            {
+                "title": "Add Missing-Value Handling or Switch to Native-NaN Models",
+                "why": (
+                    "Your new data has missing values that can break or distort standard models."
+                ),
+                "action": (
+                    "Wrap your model in a scikit-learn Pipeline with SimpleImputer, or switch to "
+                    "HistGradientBoostingClassifier / XGBoost / LightGBM which handle missing "
+                    "values automatically."
+                ),
+            }
+        )
+
+    if any(k in cls_lower for k in ["linear", "logistic", "ridge", "lasso", "sgd", "svc"]):
+        recs.append(
+            {
+                "title": "Upgrade From Linear Model to Tree Ensemble",
+                "why": (
+                    f"{model_class_name} assumes straight-line boundaries and struggles when "
+                    "feature ranges or interactions shift suddenly."
+                ),
+                "action": (
+                    "Try RandomForestClassifier / RandomForestRegressor or "
+                    "HistGradientBoosting / XGBoost to capture non-linear thresholds."
+                ),
+            }
+        )
+    elif any(k in cls_lower for k in ["forest", "tree", "boost", "xgb", "lgbm", "catboost"]):
+        if has_extrapolation:
+            recs.append(
+                {
+                    "title": "Tree Extrapolation Limit Detected",
+                    "why": (
+                        f"{model_class_name} cannot predict beyond the min/max values seen in "
+                        "your training CSV."
+                    ),
+                    "action": (
+                        "Retrain with recent high/low examples included, or combine linear trend "
+                        "features with Ridge / ElasticNet if values keep growing over time."
+                    ),
+                }
+            )
+        elif performance_dropped:
+            recs.append(
+                {
+                    "title": "Retrain Ensemble With Sample Weights on Recent Data",
+                    "why": f"{model_class_name} memorized old training patterns that shifted.",
+                    "action": (
+                        "Combine your training CSV with labeled recent rows, give recent rows 2x "
+                        "sample_weight, and limit max_depth to prevent overfitting."
+                    ),
+                }
+            )
+    else:
+        target_family = (
+            "RandomForestClassifier or HistGradientBoostingClassifier"
+            if is_classification
+            else "RandomForestRegressor or HistGradientBoostingRegressor"
+        )
+        recs.append(
+            {
+                "title": f"Benchmark Against {target_family}",
+                "why": (
+                    "Tabular shifts often require regular retraining and balanced tree ensembles."
+                ),
+                "action": (
+                    f"Train a {target_family} on combined baseline + recent data and compare "
+                    "validation scores before deploying."
+                ),
+            }
+        )
+
+    return recs
 
 
 def run_simple_analysis(
@@ -229,7 +382,7 @@ def run_simple_analysis(
     model_bytes: bytes | None = None,
     target_column: str | None = None,
 ) -> dict[str, Any]:
-    """Execute beginner-friendly end-to-end drift, accuracy, and improvement advisor."""
+    """Execute beginner-friendly end-to-end diagnostic, visual drill-down, and model advisor."""
     try:
         baseline_df = pd.read_csv(io.BytesIO(baseline_bytes))
         current_df = pd.read_csv(io.BytesIO(current_bytes))
@@ -237,9 +390,11 @@ def run_simple_analysis(
         raise ValueError(f"Could not read CSV file: {exc}") from exc
 
     if baseline_df.empty or current_df.empty:
-        raise ValueError("Both baseline and new CSV files must contain at least one data row.")
+        raise ValueError("Both training and new CSV files must contain at least one data row.")
 
-    resolved_target = _detect_target_column(baseline_df, current_df, target_column)
+    resolved_target, has_curr_labels = _detect_target_column(
+        baseline_df, current_df, target_column
+    )
     existing_pred_col = (
         None
         if model_bytes is not None
@@ -260,75 +415,114 @@ def run_simple_analysis(
         baseline_df=baseline_df,
         current_df=current_df,
         columns_spec=columns_spec,
-        target_column=resolved_target,
+        target_column=resolved_target if has_curr_labels else None,
     )
 
-    performance_summary: dict[str, Any] | None = None
-    if resolved_target is not None:
-        if model_bytes is not None:
-            pred_base, pred_curr = _run_uploaded_model(
-                model_bytes=model_bytes,
-                baseline_df=baseline_df,
-                current_df=current_df,
-                feature_cols=feature_cols,
-            )
-            performance_summary = _score_series_pair(
-                baseline_df[resolved_target],
-                pred_base,
-                current_df[resolved_target],
-                pred_curr,
-            )
-        elif existing_pred_col is not None:
-            pred_base = baseline_df[existing_pred_col].to_numpy()
-            pred_curr = current_df[existing_pred_col].to_numpy()
-            performance_summary = _score_series_pair(
-                baseline_df[resolved_target],
-                pred_base,
-                current_df[resolved_target],
-                pred_curr,
-            )
+    model_class_name: str | None = None
+    pred_base: NDArray[Any] | None = None
+    pred_curr: NDArray[Any] | None = None
+    curr_confidence: NDArray[Any] | None = None
 
+    if model_bytes is not None:
+        model_class_name, pred_base, pred_curr, curr_confidence = _run_uploaded_model(
+            model_bytes=model_bytes,
+            baseline_df=baseline_df,
+            current_df=current_df,
+            feature_cols=feature_cols,
+        )
+    elif existing_pred_col is not None:
+        pred_base = baseline_df[existing_pred_col].to_numpy()
+        pred_curr = current_df[existing_pred_col].to_numpy()
+
+    performance_summary: dict[str, Any] | None = None
+    row_risk_flags: NDArray[Any] | None = None
+    is_classification = (
+        _is_classification_target(baseline_df[resolved_target])
+        if resolved_target is not None
+        else True
+    )
+
+    if (
+        resolved_target is not None
+        and has_curr_labels
+        and pred_base is not None
+        and pred_curr is not None
+    ):
+        data_mode = "LABELED"
+        data_mode_description = (
+            f"Labeled Mode: Your shifted CSV includes '{resolved_target}', so exact prediction "
+            "accuracy and failing rows were measured."
+        )
+        performance_summary, row_risk_flags = _score_labeled_pair(
+            baseline_df[resolved_target],
+            pred_base,
+            current_df[resolved_target],
+            pred_curr,
+        )
+    else:
+        data_mode = "UNLABELED"
+        data_mode_description = (
+            "Unlabeled Mode: Your shifted CSV does not contain ground-truth answers yet, so "
+            "MLGuard analyzed input shifts, prediction drift, and low-confidence rows."
+        )
+        if curr_confidence is not None:
+            row_risk_flags = (curr_confidence < 0.65).astype(float)
+        elif pred_base is not None and pred_curr is not None:
+            b_mean_pred = float(np.mean(pd.to_numeric(pred_base, errors="coerce")))
+            p_curr_num = pd.to_numeric(pred_curr, errors="coerce").to_numpy()
+            b_std_pred = max(float(np.std(pd.to_numeric(pred_base, errors="coerce"))), 1e-6)
+            row_risk_flags = (np.abs(p_curr_num - b_mean_pred) > 1.5 * b_std_pred).astype(float)
+
+    visuals = _build_drilldown_visuals(baseline_df, current_df, columns_spec, row_risk_flags)
+
+    # Build personalized failure stories + Pie chart share
     plain_factors: list[dict[str, Any]] = []
     suggestions: list[str] = []
+    has_missing_spike = False
+    has_extrapolation = False
 
     for col_name, info in drift_results.get("features", {}).items():
         if info.get("status") == "OK":
             continue
 
+        v_info = visuals.get(col_name, {})
         miss_delta = float(info.get("missing_delta_pct", 0.0))
         if info.get("quality_status") != "OK":
+            has_missing_spike = True
             reason = (
-                f"'{col_name}' now has {info['current_missing_pct']:.1f}% missing values "
-                f"(up from {info['baseline_missing_pct']:.1f}%)."
+                f"'{col_name}' jumped to {info['current_missing_pct']:.1f}% missing values "
+                f"(was {info['baseline_missing_pct']:.1f}% in training)."
             )
-            impact = round(miss_delta / 15.0, 3)
+            impact = round(max(miss_delta / 15.0, 0.2), 3)
             suggestions.append(
-                f"Fix missing data in '{col_name}' before feeding it to your model "
-                "(fill missing values or check your data collection step)."
+                f"Clean missing values in '{col_name}' before running predictions."
             )
         elif info.get("logical_type") == "numeric":
             b_mean = float(pd.to_numeric(baseline_df[col_name], errors="coerce").mean())
             c_mean = float(pd.to_numeric(current_df[col_name], errors="coerce").mean())
-            direction = "increased" if c_mean >= b_mean else "decreased"
+            direction = "rose" if c_mean >= b_mean else "dropped"
+            if (
+                v_info.get("current_max", 0.0) > v_info.get("baseline_max", 0.0) * 1.15
+                or v_info.get("current_min", 0.0) < v_info.get("baseline_min", 0.0) * 0.85
+            ):
+                has_extrapolation = True
             reason = (
-                f"'{col_name}' values shifted noticeably (average {direction} "
-                f"from {b_mean:.2f} to {c_mean:.2f})."
+                f"'{col_name}' average {direction} from {b_mean:.2f} to {c_mean:.2f} "
+                f"(new range {v_info.get('current_min')} to {v_info.get('current_max')})."
             )
-            impact = round(float(info.get("psi", 0.0)) / 0.25, 3)
+            impact = round(max(float(info.get("psi", 0.0)) / 0.25, 0.2), 3)
             suggestions.append(
-                f"Retrain your model by combining your baseline data with recent '{col_name}' "
-                "examples so it adapts to the new value range."
+                f"Retrain your model with recent '{col_name}' values so it learns the new range."
             )
         else:
             b_top = str(baseline_df[col_name].dropna().astype(str).mode().iloc[0])
             c_top = str(current_df[col_name].dropna().astype(str).mode().iloc[0])
             reason = (
-                f"'{col_name}' category mix changed (most common went from '{b_top}' to '{c_top}')."
+                f"'{col_name}' shifted from mostly '{b_top}' to '{c_top}'."
             )
-            impact = round(float(info.get("js_divergence", 0.0)) / 0.20, 3)
+            impact = round(max(float(info.get("js_divergence", 0.0)) / 0.20, 0.2), 3)
             suggestions.append(
-                f"Include more recent examples of '{col_name}' categories in your training set "
-                "and retrain the model."
+                f"Add more '{c_top}' examples for '{col_name}' to your training dataset."
             )
 
         plain_factors.append(
@@ -341,26 +535,31 @@ def run_simple_analysis(
         )
 
     plain_factors.sort(key=lambda item: float(item["impact"]), reverse=True)
+    total_impact = sum(float(f["impact"]) for f in plain_factors) or 1.0
+    for f in plain_factors:
+        f["share_pct"] = round(float(f["impact"]) / total_impact * 100.0, 1)
 
-    target_drift = drift_results.get("target_drift")
-    if target_drift and target_drift.get("status") != "OK":
-        plain_factors.append(
-            {
-                "factor": f"{resolved_target} (target outcome)",
-                "severity": "High" if target_drift["status"] == "CRITICAL" else "Medium",
-                "explanation": (
-                    f"The overall rate of '{resolved_target}' outcomes in your new data "
-                    "is different from your training data."
-                ),
-                "impact": round(float(target_drift["js_divergence"]) / 0.15, 3),
-            }
-        )
-        suggestions.append(
-            f"Rebalance your training data or adjust your model's decision threshold to match "
-            f"the new '{resolved_target}' outcome rate."
-        )
+    # Extract up to 10 sample failing / high-risk rows for user inspection
+    failing_rows_preview: list[dict[str, Any]] = []
+    if row_risk_flags is not None and np.any(row_risk_flags > 0):
+        bad_indices = np.where(row_risk_flags > 0)[0][:10]
+        for idx in bad_indices:
+            row_dict: dict[str, Any] = {"Row #": int(idx) + 1}
+            for col in feature_cols[:6]:
+                val = current_df.iloc[int(idx)][col]
+                row_dict[col] = "MISSING" if pd.isna(val) else val
+            if pred_curr is not None:
+                row_dict["Model Prediction"] = str(pred_curr[int(idx)])
+            if has_curr_labels and resolved_target is not None:
+                row_dict[f"Actual ({resolved_target})"] = str(
+                    current_df.iloc[int(idx)][resolved_target]
+                )
+            elif curr_confidence is not None:
+                row_dict["Confidence %"] = round(float(curr_confidence[int(idx)]) * 100.0, 1)
+            failing_rows_preview.append(row_dict)
 
-    if performance_summary and performance_summary["dropped"]:
+    perf_dropped = bool(performance_summary and performance_summary["dropped"])
+    if perf_dropped and performance_summary is not None:
         headline = (
             f"Model {performance_summary['metric_name']} dropped from "
             f"{performance_summary['baseline_score_pct']}% to "
@@ -370,37 +569,39 @@ def run_simple_analysis(
         health_status = "ATTENTION_NEEDED"
     elif plain_factors:
         headline = (
-            f"Warning: {len(plain_factors)} input factor(s) changed compared to your baseline data."
+            f"Attention Needed: {len(plain_factors)} data factor(s) shifted compared to training."
         )
         health_status = "ATTENTION_NEEDED"
     else:
-        if performance_summary:
-            headline = (
-                f"Healthy: Model {performance_summary['metric_name']} is stable at "
-                f"{performance_summary['current_score_pct']}%."
-            )
-        else:
-            headline = "Healthy: Your new dataset matches your baseline training data."
+        headline = "Healthy: Your model and new dataset are aligned with training data."
         health_status = "HEALTHY"
 
     if not suggestions:
-        suggestions.append(
-            "Your model and input data look healthy—no retraining or changes needed right now."
-        )
+        suggestions.append("No immediate changes needed—your model is performing steadily.")
 
-    visuals = _build_visual_distributions(baseline_df, current_df, columns_spec)
-    enriched_technical = dict(drift_results)
-    enriched_technical["visual_distributions"] = visuals
+    model_recommendations = _build_model_recommendations(
+        model_class_name=model_class_name,
+        has_missing_spike=has_missing_spike,
+        has_extrapolation=has_extrapolation,
+        is_classification=is_classification,
+        performance_dropped=perf_dropped,
+    )
 
     return {
         "health_status": health_status,
         "headline": headline,
+        "data_mode": data_mode,
+        "data_mode_description": data_mode_description,
+        "model_class_name": model_class_name,
         "baseline_rows": len(baseline_df),
         "current_rows": len(current_df),
         "target_column": resolved_target,
         "model_used": model_bytes is not None,
         "performance": performance_summary,
-        "changing_factors": plain_factors[:5],
+        "changing_factors": plain_factors[:6],
+        "failing_rows": failing_rows_preview,
         "improvement_suggestions": list(dict.fromkeys(suggestions)),
-        "technical_details": enriched_technical,
+        "model_recommendations": model_recommendations,
+        "visual_distributions": visuals,
+        "technical_details": drift_results,
     }
