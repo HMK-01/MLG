@@ -19,3 +19,9 @@
 - **Kolmogorov-Smirnov (KS) Statistic:** The maximum vertical distance between the cumulative distribution functions (CDFs) of two numeric samples (`0.0` = identical, `1.0` = completely disjoint).
 - **Jensen-Shannon (JS) Divergence:** A bounded (`0.0` to `1.0`), symmetric distance between two categorical probability distributions that handles zero-count categories safely without dividing by zero.
 - **Monitoring Run (`monitoring_runs`):** A persisted comparison between a `baseline` (reference) dataset and a `current` (production) dataset that records per-feature drift metrics, data quality deltas, overall severity (`OK`, `WARN`, `CRITICAL`), and human-readable explanations.
+## Diagnostic & Governance Terms
+* **Labeled Mode:** Diagnostic mode triggered when the new/shifted CSV contains the ground-truth target column (e.g., `churn`, `price`), allowing MLGuard to measure exact accuracy or $R^2$ drops and highlight wrong predictions.
+* **Unlabeled Mode:** Diagnostic mode triggered when the new/shifted CSV contains only input features without ground-truth answers, focusing on distribution shifts, prediction drift, and low-confidence rows.
+* **Tree Extrapolation Limit:** A known limitation of tree-based models (`RandomForest`, `DecisionTree`, `GradientBoosting`) where predictions flatten out and cannot exceed the minimum or maximum target values seen during training.
+* **Artifact Quarantine / Deletion:** Admin governance action that removes untrusted, corrupted, or obsolete `.pkl`/`.joblib` models and CSV files from both the database (`uploaded_artifacts`) and local storage (`data/artifacts/`).
+* **Drill-Down Chart:** Interactive visualization allowing users to move from a macro performance summary (Before vs. Now bar/donut charts) down into feature-level value distributions and bucket-by-bucket error-rate line trends.
